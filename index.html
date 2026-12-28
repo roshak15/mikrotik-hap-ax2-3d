@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>MikroTik hAP ax² — Interaktivní 3D model</title>
   <meta name="description" content="Interaktivní rozebíratelný 3D CAD model routeru MikroTik hAP ax² (C52iG-5HaxD2HaxD-TC) s popisky podle oficiální dokumentace a blokového schématu." />
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=2" />
   <script type="importmap">
     {
       "imports": {
@@ -65,6 +65,10 @@
 
     <!-- Right Info & Parts Sidebar -->
     <aside id="sidebar" class="sidebar glass">
+      <div class="sidebar-mobile-header">
+        <span class="sidebar-mobile-title">Detail &amp; díly (9)</span>
+        <button id="btn-sidebar-close" class="btn-icon" type="button" aria-label="Zavřít panel dílů">✕</button>
+      </div>
       <section class="detail-card" id="detail-card">
         <div class="detail-badge-row">
           <span id="detail-index" class="detail-badge">1</span>
@@ -130,9 +134,10 @@
           <button id="cam-rear" class="btn-chip" type="button" data-cam="rear">Zadní kryt</button>
           <button id="cam-top" class="btn-chip" type="button" data-cam="top">Shora</button>
         </div>
+        <span class="dock-divider" aria-hidden="true"></span>
         <div class="btn-group">
           <button id="btn-labels" class="btn-chip active" type="button" aria-pressed="true">Popisky</button>
-          <button id="btn-autorotate" class="btn-chip" type="button" aria-pressed="false">Auto-rotace</button>
+          <button id="btn-autorotate" class="btn-chip" type="button" aria-pressed="false">Rotace</button>
           <button id="btn-reset" class="btn-chip" type="button" title="Resetovat pohled a viditelnost">Reset</button>
         </div>
       </div>
@@ -169,6 +174,6 @@
     </div>
   </div>
 
-  <script type="module" src="app.js"></script>
+  <script type="module" src="app.js?v=2"></script>
 </body>
 </html>

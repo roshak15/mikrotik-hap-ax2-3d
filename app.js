@@ -148,6 +148,7 @@ const progressText = document.getElementById("progress-text");
 
 const sidebar = document.getElementById("sidebar");
 const btnSidebarToggle = document.getElementById("btn-sidebar-toggle");
+const btnSidebarClose = document.getElementById("btn-sidebar-close");
 const partsListEl = document.getElementById("parts-list");
 const detailIndexEl = document.getElementById("detail-index");
 const detailCategoryEl = document.getElementById("detail-category");
@@ -180,6 +181,19 @@ if (window.innerWidth <= 900) {
   sidebar.classList.add("collapsed");
 }
 
+function getAdjustedPreset(preset) {
+  const isPortrait = window.innerWidth < window.innerHeight;
+  if (!isPortrait) return preset;
+  const target = new THREE.Vector3(...preset.target);
+  const pos = new THREE.Vector3(...preset.pos);
+  const offset = pos.clone().sub(target).multiplyScalar(1.28);
+  const adjustedPos = target.clone().add(offset);
+  return {
+    pos: [adjustedPos.x, adjustedPos.y, adjustedPos.z],
+    target: preset.target,
+  };
+}
+
 // Three.js Setup
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -198,15 +212,16 @@ scene.environment = envTex;
 scene.environmentIntensity = 0.72;
 pmrem.dispose();
 
+const initialIso = getAdjustedPreset(CAMERA_PRESETS.iso);
 const camera = new THREE.PerspectiveCamera(36, window.innerWidth / window.innerHeight, 0.004, 20);
-camera.position.set(...CAMERA_PRESETS.iso.pos);
+camera.position.set(...initialIso.pos);
 
 const controls = new OrbitControls(camera, canvas);
-controls.target.set(...CAMERA_PRESETS.iso.target);
+controls.target.set(...initialIso.target);
 controls.enableDamping = true;
 controls.dampingFactor = 0.07;
 controls.minDistance = 0.055;
-controls.maxDistance = 0.85;
+controls.maxDistance = 0.95;
 controls.maxPolarAngle = Math.PI * 0.56;
 controls.autoRotateSpeed = 1.35;
 controls.update();
@@ -259,6 +274,7 @@ let animActions = [];
 let rootModel = null;
 let explodeProgress = 1.0; // Start in Exploded View (100%)
 let targetExplode = 1.0;
+let isScrubbingSlider = false;
 let labelsVisible = true;
 let selectedPartId = null;
 
@@ -448,11 +464,20 @@ function showAllParts() {
   }
 }
 
-function applyExplode(value01) {
+function applyExplode(value01, syncSlider = true) {
   explodeProgress = THREE.MathUtils.clamp(value01, 0, 1);
   if (mixer && animActions.length > 0) {
     const t = THREE.MathUtils.lerp(ANIM_START, ANIM_END, explodeProgress);
-    mixer.setTime(t);
+    for (const action of animActions) {
+      const clipDuration = action.getClip().duration;
+      action.enabled = true;
+      action.paused = true;
+      action.time = THREE.MathUtils.clamp(t, 0, Math.max(0, clipDuration - 1e-4));
+    }
+    mixer.update(0);
+    if (rootModel) {
+      rootModel.updateMatrixWorld(true);
+    }
   }
   // Keep studio shadow floor neatly beneath Stand_Base in both assembled and exploded states
   const floorY = THREE.MathUtils.lerp(-0.001, -0.032, explodeProgress);
@@ -460,7 +485,9 @@ function applyExplode(value01) {
   gridHelper.position.y = floorY - 0.0005;
 
   const pct = Math.round(explodeProgress * 100);
-  explodeSlider.value = String(pct);
+  if (syncSlider && !isScrubbingSlider) {
+    explodeSlider.value = String(pct);
+  }
   explodeValue.textContent = `${pct} %`;
 }
 
@@ -505,15 +532,48 @@ loader.load(
     rootModel = gltf.scene;
     scene.add(rootModel);
 
-    // Ensure proper shadows & crisp PBR material settings
+    // Ensure proper shadows & artifact-free transparent polycarbonate on mobile/desktop WebGL
     rootModel.traverse((obj) => {
       if (obj.isMesh) {
-        obj.castShadow = true;
-        obj.receiveShadow = true;
+        let isClearStand = false;
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         mats.forEach((m) => {
-          if (m && m.map) m.map.anisotropy = renderer.capabilities.getMaxAnisotropy();
+          if (!m) return;
+          if (m.map) m.map.anisotropy = renderer.capabilities.getMaxAnisotropy();
+
+          // Fix iOS/WebGL KHR_materials_transmission speckles & milky artifacts on clear polycarbonate stand
+          if (m.name === "Mat_Clear_Polycarbonate" || (m.transmission && m.transmission > 0.7)) {
+            isClearStand = true;
+            m.transmission = 0;
+            m.transparent = true;
+            m.opacity = 0.28;
+            m.color.setHex(0xd6e4f2);
+            m.roughness = 0.12;
+            m.metalness = 0.08;
+            m.ior = 1.58;
+            m.clearcoat = 1.0;
+            m.clearcoatRoughness = 0.06;
+            m.envMapIntensity = 1.65;
+            m.depthWrite = false;
+            m.polygonOffset = true;
+            m.polygonOffsetFactor = 1;
+            m.polygonOffsetUnits = 1;
+            m.needsUpdate = true;
+          } else if (m.name === "Mat_LED_LightPipe" || (m.transmission && m.transmission > 0)) {
+            m.transmission = 0;
+            m.transparent = true;
+            m.opacity = 0.55;
+            m.roughness = 0.16;
+            m.clearcoat = 0.8;
+            m.needsUpdate = true;
+          }
         });
+
+        obj.castShadow = !isClearStand;
+        obj.receiveShadow = !isClearStand;
+        if (isClearStand) {
+          obj.renderOrder = 2;
+        }
       }
     });
 
@@ -534,14 +594,15 @@ loader.load(
       }
     });
 
-    // Setup animation mixer for Frame 1–40 explode/assemble clips
+    // Setup animation mixer for deterministic scrubbing across Frame 1–40
     if (gltf.animations && gltf.animations.length > 0) {
       mixer = new THREE.AnimationMixer(rootModel);
       animActions = gltf.animations.map((clip) => {
         const action = mixer.clipAction(clip);
+        action.setLoop(THREE.LoopRepeat, Infinity);
+        action.enabled = true;
+        action.paused = true;
         action.play();
-        action.setLoop(THREE.LoopOnce, 1);
-        action.clampWhenFinished = true;
         return action;
       });
     }
@@ -594,21 +655,41 @@ canvas.addEventListener("pointerup", (e) => {
 });
 
 canvas.addEventListener("dblclick", () => {
-  tweenCamera(CAMERA_PRESETS.iso.pos, CAMERA_PRESETS.iso.target);
+  const iso = getAdjustedPreset(CAMERA_PRESETS.iso);
+  tweenCamera(iso.pos, iso.target);
 });
 
-// UI events
-explodeSlider.addEventListener("input", () => {
-  const v = Number(explodeSlider.value) / 100;
+// Touch-safe Explode Slider Events
+function handleSliderScrub() {
+  const v = THREE.MathUtils.clamp(Number(explodeSlider.value) / 100, 0, 1);
   targetExplode = v;
-  applyExplode(v);
+  applyExplode(v, false);
+}
+
+explodeSlider.addEventListener("pointerdown", () => {
+  isScrubbingSlider = true;
 });
+explodeSlider.addEventListener("touchstart", () => {
+  isScrubbingSlider = true;
+}, { passive: true });
+
+function endSliderScrub() {
+  isScrubbingSlider = false;
+  handleSliderScrub();
+}
+explodeSlider.addEventListener("pointerup", endSliderScrub);
+explodeSlider.addEventListener("pointercancel", endSliderScrub);
+explodeSlider.addEventListener("touchend", endSliderScrub, { passive: true });
+explodeSlider.addEventListener("input", handleSliderScrub);
+explodeSlider.addEventListener("change", endSliderScrub);
 
 btnAssembled.addEventListener("click", () => {
+  isScrubbingSlider = false;
   targetExplode = 0.0;
 });
 
 btnExploded.addEventListener("click", () => {
+  isScrubbingSlider = false;
   targetExplode = 1.0;
 });
 
@@ -627,21 +708,29 @@ btnAutorotate.addEventListener("click", () => {
 
 btnReset.addEventListener("click", () => {
   showAllParts();
+  isScrubbingSlider = false;
   targetExplode = 1.0;
   camButtons.forEach((b) => b.classList.toggle("active", b.dataset.cam === "iso"));
-  tweenCamera(CAMERA_PRESETS.iso.pos, CAMERA_PRESETS.iso.target);
+  const iso = getAdjustedPreset(CAMERA_PRESETS.iso);
+  tweenCamera(iso.pos, iso.target);
 });
 
 camButtons.forEach((btn) => {
   btn.addEventListener("click", () => {
-    const preset = CAMERA_PRESETS[btn.dataset.cam];
-    if (!preset) return;
+    const rawPreset = CAMERA_PRESETS[btn.dataset.cam];
+    if (!rawPreset) return;
+    const preset = getAdjustedPreset(rawPreset);
     camButtons.forEach((b) => b.classList.toggle("active", b === btn));
     tweenCamera(preset.pos, preset.target);
   });
 });
 
-btnFocusPart.addEventListener("click", focusSelectedPart);
+btnFocusPart.addEventListener("click", () => {
+  focusSelectedPart();
+  if (window.innerWidth <= 900) {
+    sidebar.classList.add("collapsed");
+  }
+});
 btnTogglePart.addEventListener("click", () => {
   if (selectedPartId) togglePartVisibility(selectedPartId);
 });
@@ -650,6 +739,12 @@ btnShowAll.addEventListener("click", showAllParts);
 btnSidebarToggle.addEventListener("click", () => {
   sidebar.classList.toggle("collapsed");
 });
+
+if (btnSidebarClose) {
+  btnSidebarClose.addEventListener("click", () => {
+    sidebar.classList.add("collapsed");
+  });
+}
 
 // Gallery modal
 function openGallery() {
@@ -722,9 +817,13 @@ function animate(now) {
   requestAnimationFrame(animate);
 
   // Smooth explode/assemble interpolation when clicking presets
-  if (Math.abs(targetExplode - explodeProgress) > 0.002) {
-    const next = THREE.MathUtils.lerp(explodeProgress, targetExplode, 0.14);
-    applyExplode(next);
+  if (!isScrubbingSlider) {
+    const diff = targetExplode - explodeProgress;
+    if (Math.abs(diff) > 0.0015) {
+      applyExplode(THREE.MathUtils.lerp(explodeProgress, targetExplode, 0.16), true);
+    } else if (diff !== 0) {
+      applyExplode(targetExplode, true);
+    }
   }
 
   // Smooth camera preset transition
